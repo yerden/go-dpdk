@@ -23,8 +23,10 @@ struct rte_mbuf *alloc_reset_and_append(struct rte_mempool *mp, void *ptr, size_
 		return NULL;
 	rte_pktmbuf_reset(mbuf);
 	char *data = rte_pktmbuf_append(mbuf, len);
-	if (data == NULL)
+	if (data == NULL) {
+		rte_pktmbuf_free(mbuf);
 		return NULL;
+	}
 	rte_memcpy(data, ptr, len);
 	return mbuf;
 }
@@ -43,6 +45,10 @@ free_bulk(struct rte_mbuf **pkts, unsigned int count)
 
 enum {
 	MBUF_RSS_OFF = offsetof(struct rte_mbuf, hash.rss),
+	MBUF_DATA_OFF = offsetof(struct rte_mbuf, data_off),
+	MBUF_DATA_LEN = offsetof(struct rte_mbuf, data_len),
+	MBUF_PKT_LEN = offsetof(struct rte_mbuf, pkt_len),
+	MBUF_BUF_LEN = offsetof(struct rte_mbuf, buf_len),
 };
 
 */
@@ -167,21 +173,23 @@ func (m *Mbuf) PrivSize() uint16 {
 	return uint16(s)
 }
 
-// Data returns contained packet.
+// Data returns a borrowed view of the first segment's data. The view is valid
+// only while the mbuf is owned by the caller and its data buffer is unchanged.
 func (m *Mbuf) Data() []byte {
 	var d []byte
 	buf := mbuf(m)
 	sh := (*reflect.SliceHeader)(unsafe.Pointer(&d))
-	sh.Data = uintptr(buf.buf_addr) + uintptr(buf.data_off)
-	sh.Len = int(buf.data_len)
-	sh.Cap = int(buf.data_len)
+	// C fields in anonymous unions are not exposed as Go selectors by CGO.
+	// Derive their offsets from the installed headers, including on older DPDK.
+	sh.Data = uintptr(buf.buf_addr) + uintptr(m.HeadRoomSize())
+	sh.Len = int(*(*uint16)(unsafe.Add(unsafe.Pointer(m), C.MBUF_DATA_LEN)))
+	sh.Cap = sh.Len
 	return d
 }
 
 // PktLen returns total packet length: sum of all segments.
 func (m *Mbuf) PktLen() uint32 {
-	rteMbuf := mbuf(m)
-	return uint32(rteMbuf.pkt_len)
+	return *(*uint32)(unsafe.Add(unsafe.Pointer(m), C.MBUF_PKT_LEN))
 }
 
 // Next returns next segment of scattered packet.
@@ -230,14 +238,13 @@ func AllocResetAndAppend(p *mempool.Mempool, data *common.CStruct) *Mbuf {
 // HeadRoomSize returns the value of the data_off field,
 // which must be equal to the size of the headroom in concrete mbuf.
 func (m *Mbuf) HeadRoomSize() uint16 {
-	rteMbuf := mbuf(m)
-	return uint16(rteMbuf.data_off)
+	return *(*uint16)(unsafe.Add(unsafe.Pointer(m), C.MBUF_DATA_OFF))
 }
 
 // TailRoomSize returns available length that can be appended to mbuf.
 func (m *Mbuf) TailRoomSize() uint16 {
-	rteMbuf := mbuf(m)
-	return uint16(rteMbuf.buf_len - rteMbuf.data_off - rteMbuf.data_len)
+	dataLen := *(*uint16)(unsafe.Add(unsafe.Pointer(m), C.MBUF_DATA_LEN))
+	return m.BufLen() - m.HeadRoomSize() - dataLen
 }
 
 // BufLen represents DataRoomSize that was initialized in
@@ -246,8 +253,7 @@ func (m *Mbuf) TailRoomSize() uint16 {
 // NOTE: Max available data length that mbuf can hold is BufLen -
 // HeadRoomSize.
 func (m *Mbuf) BufLen() uint16 {
-	rteMbuf := mbuf(m)
-	return uint16(rteMbuf.buf_len)
+	return *(*uint16)(unsafe.Add(unsafe.Pointer(m), C.MBUF_BUF_LEN))
 }
 
 // PktMbufHeadRoomSize represents RTE_PKTMBUF_HEADROOM size in
@@ -270,7 +276,6 @@ func (m *Mbuf) PktMbufTailRoomSize() uint16 {
 
 // HashRss returns hash.rss field of an mbuf.
 func (m *Mbuf) HashRss() uint32 {
-	p := unsafe.Pointer(m)
-	p = unsafe.Pointer(uintptr(p) + C.MBUF_RSS_OFF)
+	p := unsafe.Add(unsafe.Pointer(m), C.MBUF_RSS_OFF)
 	return *(*uint32)(p)
 }

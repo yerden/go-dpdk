@@ -36,6 +36,10 @@ func TestPktMbufFreeBulk(t *testing.T) {
 	// test on single mbuf
 	m := PktMbufAlloc(mp)
 	assert.NotNil(t, m)
+	if m == nil {
+		return
+	}
+	defer m.PktMbufFree()
 	assert.Equal(t, mp.InUseCount(), 1)
 
 	clone := m.PktMbufClone(mp)

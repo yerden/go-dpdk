@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yerden/go-dpdk/eal"
+	"github.com/yerden/go-dpdk/internal/lsctest"
 )
 
 func TestMACAddr(t *testing.T) {
@@ -88,6 +89,10 @@ func TestPortName(t *testing.T) {
 
 	_, err = GetPortByName("some_name")
 	assert(t, err == syscall.ENODEV)
+
+	name, err := Port(math.MaxUint16).Name()
+	assert(t, errors.Is(err, syscall.ENODEV), err)
+	assert(t, name == "", name)
 }
 
 func TestOptRxMode(t *testing.T) {
@@ -173,4 +178,12 @@ func TestLSC(t *testing.T) {
 	assert(t, err == nil, err)
 
 	RegisterTelemetryLSC("/ethdev/lsc")
+}
+
+func TestLSCCounter(t *testing.T) {
+	const workers, events = 8, 10000
+	before, after, ok := lsctest.CountEvents(workers, events)
+	assert(t, ok, "allocating test counter failed")
+	assert(t, before == 0, "non-LSC events changed the counter", before)
+	assert(t, after == workers*events, "lost LSC events", after)
 }

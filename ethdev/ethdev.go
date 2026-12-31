@@ -16,6 +16,17 @@ package ethdev
 #include <rte_ethdev.h>
 #include <rte_version.h>
 
+static int
+get_port_name(uint16_t port_id, char *name, size_t size)
+{
+#if RTE_VERSION >= RTE_VERSION_NUM(26, 11, 0, 0)
+	return rte_eth_dev_get_name_by_port(port_id, name, size);
+#else
+	(void)size;
+	return rte_eth_dev_get_name_by_port(port_id, name);
+#endif
+}
+
 void set_split_hdr_size_compat(struct rte_eth_rxmode *m, uint16_t v)
 {
 #if RTE_VERSION < RTE_VERSION_NUM(22, 11, 0, 0)
@@ -886,7 +897,7 @@ func (pid Port) InfoGet(info *DevInfo) error {
 // (-EINVAL) on failure.
 func (pid Port) Name() (string, error) {
 	var buf [C.RTE_ETH_NAME_MAX_LEN]C.char
-	err := errget(C.rte_eth_dev_get_name_by_port(C.ushort(pid), &buf[0]))
+	err := errget(C.get_port_name(C.uint16_t(pid), &buf[0], C.size_t(len(buf))))
 	return C.GoString(&buf[0]), err
 }
 
