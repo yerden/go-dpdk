@@ -139,10 +139,37 @@ func TestMempoolCreate(t *testing.T) {
 }
 
 func TestMempoolPriv(t *testing.T) {
-	doOnMain(t, func(p *mempool.Mempool, data []byte) {
+	eal.InitOnceSafe("test", 4)
+	const privateSize = 64
+	var createErr error
+	var size, capacity int
+	var contents []byte
+	err := eal.ExecOnMain(func(ctx *eal.LcoreCtx) {
+		// CreateMbufPool reserves pool-private metadata independently of the
+		// per-mbuf private size. Test an explicitly requested pool-private area.
+		p, err := mempool.CreateEmpty("test_mp_priv", 32, 2048,
+			mempool.OptPrivateDataSize(privateSize))
+		createErr = err
+		if err != nil {
+			return
+		}
+		defer p.Free()
 		priv := p.PrivBytes()
-		assert(t, len(priv) == 64, len(priv))
+		size, capacity = len(priv), cap(priv)
+		// DPDK rounds the pool-private area up to its cache-line size.
+		if size >= privateSize {
+			for i := 0; i < privateSize; i++ {
+				priv[i] = byte(i)
+			}
+			contents = append([]byte(nil), p.PrivBytes()[:privateSize]...)
+		}
 	})
+	assert(t, err == nil, err)
+	assert(t, createErr == nil, createErr)
+	assert(t, size >= privateSize && capacity == size, size, capacity)
+	for i, value := range contents {
+		assert(t, value == byte(i), i, value)
+	}
 }
 
 func TestResetAndAppendErr(t *testing.T) {
