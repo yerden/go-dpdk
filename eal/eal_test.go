@@ -1,11 +1,15 @@
 package eal
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/yerden/go-dpdk/common"
 	"golang.org/x/sys/unix"
@@ -15,9 +19,6 @@ func TestEALInit(t *testing.T) {
 	assert := common.Assert(t, true)
 	var set unix.CPUSet
 	assert(unix.SchedGetaffinity(0, &set) == nil)
-
-	_, err := Init([]string{"test", "--some-invalid-option"})
-	assert(err != nil)
 
 	n, err := Init([]string{"test",
 		"-c", common.NewMap(&set).String(),
@@ -95,6 +96,37 @@ func TestEALInit(t *testing.T) {
 
 	err = Cleanup()
 	assert(err == nil, err)
+}
+
+func TestEALInvalidArgs(t *testing.T) {
+	const childEnv = "GO_DPDK_TEST_INVALID_EAL"
+	if os.Getenv(childEnv) == "1" {
+		_, err := Init([]string{"test", "--some-invalid-option"})
+		if err == nil {
+			os.Exit(2)
+		}
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestEALInvalidArgs$")
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("invalid EAL arguments hung: %v\n%s", ctx.Err(), out)
+	}
+	// Older EAL returns an error. The 26.11 argument parser exits with
+	// -EINVAL, represented by its low eight bits in the process status.
+	if err != nil {
+		status, ok := err.(*exec.ExitError)
+		if !ok || status.ExitCode() != 256-int(unix.EINVAL) {
+			t.Fatalf("unexpected child failure: %v\n%s", err, out)
+		}
+	}
+	if !strings.Contains(string(out), "--some-invalid-option") {
+		t.Fatalf("missing invalid argument diagnostic:\n%s", out)
+	}
 }
 
 func TestParseCmd(t *testing.T) {
