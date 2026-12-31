@@ -1,13 +1,46 @@
 #ifndef _LSC_TELEMETRY_H_
 #define _LSC_TELEMETRY_H_
 
+#include <stdlib.h>
+#include <string.h>
+
 #include <rte_common.h>
 #include <rte_telemetry.h>
-
 #include <rte_ethdev.h>
-#include <rte_atomic.h>
-
 #include <rte_version.h>
+#if RTE_VERSION >= RTE_VERSION_NUM(26, 11, 0, 0)
+#include <rte_stdatomic.h>
+typedef RTE_ATOMIC(uint64_t) lsc_counter_t;
+
+/* The counter does not publish other state. */
+static inline void
+lsc_counter_increment(lsc_counter_t *counter)
+{
+	rte_atomic_fetch_add_explicit(counter, 1, rte_memory_order_relaxed);
+}
+
+static inline uint64_t
+lsc_counter_read(lsc_counter_t *counter)
+{
+	return rte_atomic_load_explicit(counter, rte_memory_order_relaxed);
+}
+#else
+#include <rte_atomic.h>
+typedef rte_atomic64_t lsc_counter_t;
+
+static inline void
+lsc_counter_increment(lsc_counter_t *counter)
+{
+	rte_atomic64_add(counter, 1);
+}
+
+static inline uint64_t
+lsc_counter_read(lsc_counter_t *counter)
+{
+	return rte_atomic64_read(counter);
+}
+#endif
+
 #if RTE_VERSION < RTE_VERSION_NUM(23, 3, 0, 0)
 #define tel_data_add_dict_uint rte_tel_data_add_dict_u64
 #else
@@ -17,7 +50,7 @@
 struct lsc_counters {
 	struct {
 		int enabled;
-		rte_atomic64_t counter;
+		lsc_counter_t counter;
 	} ports[RTE_MAX_ETHPORTS];
 };
 
@@ -30,8 +63,8 @@ lsc_counters_callback(
 		void *cb_arg,
 		__rte_unused void *ret_param)
 {
-	rte_atomic64_t *counter = cb_arg;
-	rte_atomic64_add(counter, event == RTE_ETH_EVENT_INTR_LSC);
+	if (event == RTE_ETH_EVENT_INTR_LSC)
+		lsc_counter_increment(cb_arg);
 	return 0;
 }
 
@@ -43,7 +76,7 @@ lsc_counters_callback_register(uint16_t port_id)
 		return -EINVAL;
 
 	c->ports[port_id].enabled = 1;
-	rte_atomic64_t *counter = &c->ports[port_id].counter;
+	lsc_counter_t *counter = &c->ports[port_id].counter;
 	return rte_eth_dev_callback_register(port_id, RTE_ETH_EVENT_INTR_LSC,
 			lsc_counters_callback, counter);
 }
@@ -56,7 +89,7 @@ lsc_counters_callback_unregister(uint16_t port_id)
 		return -EINVAL;
 
 	c->ports[port_id].enabled = 0;
-	rte_atomic64_t *counter = &c->ports[port_id].counter;
+	lsc_counter_t *counter = &c->ports[port_id].counter;
 	return rte_eth_dev_callback_unregister(port_id, RTE_ETH_EVENT_INTR_LSC,
 			lsc_counters_callback, counter);
 }
@@ -83,7 +116,7 @@ ethdev_lsc(
 
 	rte_tel_data_start_dict(d);
 	rte_tel_data_add_dict_int(d, "enabled", c->ports[port_id].enabled);
-	tel_data_add_dict_uint(d, "lsc_counter", rte_atomic64_read(&c->ports[port_id].counter));
+	tel_data_add_dict_uint(d, "lsc_counter", lsc_counter_read(&c->ports[port_id].counter));
 	return 0;
 }
 
